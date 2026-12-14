@@ -62,7 +62,7 @@ class CashierBoardService
             'ended_with_unacknowledged' => $session->ended_with_unacknowledged,
             'unacknowledged_count_at_end' => $session->unacknowledged_count_at_end,
             'currency' => $this->resolveCurrency($orders),
-            'session_total_minor' => $this->sessionTotalMinor($orders),
+            'session_total_minor' => $session->totalMinor(),
             'has_unacknowledged_orders' => $this->hasUnacknowledged($orders),
             'orders' => $orders->map(fn (Order $order): array => $this->orderPayload($order))->all(),
         ];
@@ -81,7 +81,7 @@ class CashierBoardService
             'state' => $this->deriveState($liveSession),
             'session_id' => $displaySession?->id,
             'opened_at' => $displaySession?->opened_at?->toIso8601String(),
-            'session_total_minor' => $displaySession !== null ? $this->sessionTotalMinor($orders) : null,
+            'session_total_minor' => $displaySession?->totalMinor(),
             'has_unacknowledged_orders' => $this->hasUnacknowledged($orders),
             'item_preview' => $this->itemPreview($orders),
         ];
@@ -104,15 +104,6 @@ class CashierBoardService
     private function hasUnacknowledged(Collection $orders): bool
     {
         return $orders->contains(fn (Order $order): bool => ! $order->isAcknowledged());
-    }
-
-    /**
-     * @param  Collection<int, Order>  $orders
-     */
-    private function sessionTotalMinor(Collection $orders): int
-    {
-        return $orders->flatMap(fn (Order $order): Collection => $order->lines)
-            ->sum(fn (OrderLine $line): int => $line->lineTotalMinor());
     }
 
     /**

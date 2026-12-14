@@ -6,6 +6,7 @@ use App\Events\OrderReceived;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Guest\SubmitGuestOrderRequest;
 use App\Models\OrderLine;
+use App\Models\TableSession;
 use App\Services\DiningTableTokenResolver;
 use App\Services\GuestOrderService;
 use Illuminate\Http\JsonResponse;
@@ -28,11 +29,17 @@ class GuestOrderController extends Controller
 
         $totalMinor = $order->lines->sum(fn (OrderLine $line): int => $line->lineTotalMinor());
 
+        $session = TableSession::query()
+            ->with('orders.lines')
+            ->find($order->table_session_id);
+        $sessionTotalMinor = $session?->totalMinor() ?? $totalMinor;
+
         return response()->json([
             'order_reference' => $order->order_reference,
             'session_id' => $order->table_session_id,
             'currency' => $table->restaurant->currency->value,
             'total_minor' => $totalMinor,
+            'session_total_minor' => $sessionTotalMinor,
             'acknowledgement' => 'Order received. Please pay at the counter.',
         ], Response::HTTP_CREATED);
     }

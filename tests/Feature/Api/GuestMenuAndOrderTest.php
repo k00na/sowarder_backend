@@ -155,6 +155,98 @@ class GuestMenuAndOrderTest extends TestCase
     }
 
     #[Test]
+    public function menu_reports_null_session_total_for_a_vacant_table(): void
+    {
+        $table = DiningTable::factory()->create();
+
+        $this->getJson("/api/v1/guest/tables/{$table->token}/menu")
+            ->assertOk()
+            ->assertJsonPath('current_session_id', null)
+            ->assertJsonPath('current_session_total_minor', null);
+    }
+
+    #[Test]
+    public function menu_reports_cumulative_session_total_across_orders_and_ignores_ended_sessions(): void
+    {
+        $table = DiningTable::factory()->create();
+        $product = Product::factory()->forRestaurant($table->restaurant)->create(['price_minor' => 1000]);
+
+        $payload = fn (): array => [
+            'idempotency_key' => (string) Str::uuid(),
+            'expected_session_id' => null,
+            'special_instructions' => null,
+            'lines' => [['product_id' => $product->id, 'quantity' => 1]],
+        ];
+
+        $this->postJson("/api/v1/guest/tables/{$table->token}/orders", $payload())->assertCreated();
+        $this->postJson("/api/v1/guest/tables/{$table->token}/orders", $payload())->assertCreated();
+
+        $this->getJson("/api/v1/guest/tables/{$table->token}/menu")
+            ->assertOk()
+            ->assertJsonPath('current_session_total_minor', 2000);
+
+        // Ending the session makes the table vacant again: no total leaks
+        // from the ended session into the next one.
+        TableSession::query()->update([
+            'status' => SessionStatus::Ended,
+            'ended_at' => now(),
+        ]);
+
+        $this->getJson("/api/v1/guest/tables/{$table->token}/menu")
+            ->assertOk()
+            ->assertJsonPath('current_session_id', null)
+            ->assertJsonPath('current_session_total_minor', null);
+    }
+
+    #[Test]
+    public function order_response_reports_session_total_including_the_new_order(): void
+    {
+        $table = DiningTable::factory()->create();
+        $product = Product::factory()->forRestaurant($table->restaurant)->create(['price_minor' => 1000]);
+
+        $payload = fn (): array => [
+            'idempotency_key' => (string) Str::uuid(),
+            'expected_session_id' => null,
+            'special_instructions' => null,
+            'lines' => [['product_id' => $product->id, 'quantity' => 1]],
+        ];
+
+        $this->postJson("/api/v1/guest/tables/{$table->token}/orders", $payload())
+            ->assertCreated()
+            ->assertJsonPath('total_minor', 1000)
+            ->assertJsonPath('session_total_minor', 1000);
+
+        $this->postJson("/api/v1/guest/tables/{$table->token}/orders", $payload())
+            ->assertCreated()
+            ->assertJsonPath('total_minor', 1000)
+            ->assertJsonPath('session_total_minor', 2000);
+    }
+
+    #[Test]
+    public function idempotent_replay_does_not_double_count_the_session_total(): void
+    {
+        $table = DiningTable::factory()->create();
+        $product = Product::factory()->forRestaurant($table->restaurant)->create(['price_minor' => 1200]);
+
+        $payload = [
+            'idempotency_key' => (string) Str::uuid(),
+            'expected_session_id' => null,
+            'special_instructions' => null,
+            'lines' => [['product_id' => $product->id, 'quantity' => 1]],
+        ];
+
+        $this->postJson("/api/v1/guest/tables/{$table->token}/orders", $payload)
+            ->assertCreated()
+            ->assertJsonPath('session_total_minor', 1200);
+
+        $this->postJson("/api/v1/guest/tables/{$table->token}/orders", $payload)
+            ->assertCreated()
+            ->assertJsonPath('session_total_minor', 1200);
+
+        $this->assertDatabaseCount('orders', 1);
+    }
+
+    #[Test]
     public function order_happy_path_creates_session_and_snapshots_lines(): void
     {
         $restaurant = Restaurant::factory()->create();

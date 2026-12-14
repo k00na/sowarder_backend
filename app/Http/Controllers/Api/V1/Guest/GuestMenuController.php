@@ -25,6 +25,7 @@ class GuestMenuController extends Controller
         $restaurant = $table->restaurant;
 
         $currentSession = $this->sessionResolver->currentOpen($table);
+        $currentSession?->loadMissing('orders.lines');
 
         $categories = MenuCategory::query()
             ->where('restaurant_id', $restaurant->id)
@@ -50,6 +51,7 @@ class GuestMenuController extends Controller
                 'label' => $table->label,
             ],
             'current_session_id' => $currentSession?->id,
+            'current_session_total_minor' => $currentSession?->totalMinor(),
             'categories' => $categories->map(fn (MenuCategory $category): array => [
                 'id' => (string) $category->id,
                 'name' => $category->name,
