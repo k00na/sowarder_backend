@@ -75,4 +75,15 @@ class TableSession extends Model
             ->flatMap(fn (Order $order): Collection => $order->lines)
             ->sum(fn (OrderLine $line): int => $line->lineTotalMinor());
     }
+
+    /**
+     * Total quantity of items across all submitted orders on this session.
+     * Callers should eager-load `orders.lines` where possible.
+     */
+    public function itemCount(): int
+    {
+        return (int) $this->orders
+            ->flatMap(fn (Order $order): Collection => $order->lines)
+            ->sum('quantity');
+    }
 }

@@ -4,8 +4,10 @@ use App\Http\Controllers\Api\V1\Cashier\AuthController;
 use App\Http\Controllers\Api\V1\Cashier\BoardController;
 use App\Http\Controllers\Api\V1\Cashier\BroadcastAuthController;
 use App\Http\Controllers\Api\V1\Cashier\SessionController;
+use App\Http\Controllers\Api\V1\Guest\GuestDemoResetController;
 use App\Http\Controllers\Api\V1\Guest\GuestMenuController;
 use App\Http\Controllers\Api\V1\Guest\GuestOrderController;
+use App\Http\Controllers\Api\V1\Guest\GuestSessionController;
 use App\Http\Middleware\EnsureCashierRestaurantEnabled;
 use Illuminate\Support\Facades\Route;
 
@@ -13,7 +15,11 @@ Route::prefix('v1')->group(function (): void {
     Route::prefix('guest')->group(function (): void {
         Route::get('tables/{table_token}/menu', [GuestMenuController::class, 'show'])
             ->middleware('throttle:guest-menu');
+        Route::get('tables/{table_token}/session', [GuestSessionController::class, 'show'])
+            ->middleware('throttle:guest-menu');
         Route::post('tables/{table_token}/orders', [GuestOrderController::class, 'store'])
+            ->middleware('throttle:guest-order');
+        Route::post('tables/{table_token}/demo-reset', [GuestDemoResetController::class, 'store'])
             ->middleware('throttle:guest-order');
     });
 

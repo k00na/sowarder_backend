@@ -32,7 +32,7 @@ class DemoSeederTest extends TestCase
         ]);
         $this->assertDatabaseHas('restaurants', [
             'slug' => 'harbor-grill',
-            'currency' => Currency::Usd->value,
+            'currency' => Currency::Mvr->value,
         ]);
 
         $admin = User::query()->where('email', 'superadmin@sowarder.test')->first();

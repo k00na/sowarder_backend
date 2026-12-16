@@ -55,4 +55,17 @@ return [
 
     'qr_pdf_paper' => 'a4',
 
+    /*
+    |--------------------------------------------------------------------------
+    | Demo-only table session reset
+    |--------------------------------------------------------------------------
+    |
+    | Guarded demo endpoint for resetting the demo table back to 0.00 before
+    | the cashier app is deployed. Must remain false in production.
+    |
+    */
+    'demo_reset_enabled' => (bool) env('SOWARDER_DEMO_RESET_ENABLED', false),
+
+    'demo_reset_token' => (string) env('SOWARDER_DEMO_RESET_TOKEN', 'test'),
+
 ];

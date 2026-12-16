@@ -52,6 +52,7 @@ class GuestMenuController extends Controller
             ],
             'current_session_id' => $currentSession?->id,
             'current_session_total_minor' => $currentSession?->totalMinor(),
+            'current_session_item_count' => $currentSession?->itemCount() ?? 0,
             'categories' => $categories->map(fn (MenuCategory $category): array => [
                 'id' => (string) $category->id,
                 'name' => $category->name,
