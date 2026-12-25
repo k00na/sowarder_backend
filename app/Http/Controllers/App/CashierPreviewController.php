@@ -29,7 +29,7 @@ class CashierPreviewController extends Controller
 
         return view('cashier-preview.show', [
             'restaurant' => $restaurant,
-            'cards' => $this->board->board($restaurant, 'current', 'all'),
+            'cards' => $this->board->board($restaurant, 'all'),
             'showApiTestPanel' => app()->environment(['local', 'testing']),
         ]);
     }

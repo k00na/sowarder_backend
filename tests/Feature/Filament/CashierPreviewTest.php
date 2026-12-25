@@ -30,8 +30,9 @@ class CashierPreviewTest extends TestCase
             'name' => 'Grilled Fish',
             'unit_price_minor' => 1500,
             'currency' => $restaurant->currency,
-            'quantity' => 1,
+            'quantity' => 3,
         ]);
+        OrderLine::factory()->count(2)->create(['order_id' => $order->id, 'quantity' => 2]);
 
         $this->actingAsPanelUser($owner);
 
@@ -41,7 +42,9 @@ class CashierPreviewTest extends TestCase
             ->assertSee($restaurant->name)
             ->assertSee('Table 1')
             ->assertSee('Table 2')
-            ->assertSee('Grilled Fish')
+            ->assertSee('3 × Grilled Fish')
+            ->assertSee('1 order(s), 1 new')
+            ->assertSee('+2 more item(s)')
             ->assertSee('occupied unacknowledged');
     }
 
@@ -71,6 +74,7 @@ class CashierPreviewTest extends TestCase
             ->assertSee('API Tests')
             ->assertSee('Cashier API test panel')
             ->assertSee('Test tool — local only')
+            ->assertSee("5. Today's sessions", false)
             ->assertSee($owner->email);
     }
 

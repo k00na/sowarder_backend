@@ -23,7 +23,7 @@ class BoardController extends Controller
         return response()->json([
             'currency' => $user->restaurant->currency->value,
             'server_time' => now()->toIso8601String(),
-            'cards' => $this->board->board($user->restaurant, $request->scope(), $request->occupancy()),
+            'cards' => $this->board->board($user->restaurant, $request->occupancy()),
         ]);
     }
 }

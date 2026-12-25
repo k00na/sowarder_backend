@@ -17,14 +17,8 @@ class BoardIndexRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'scope' => ['sometimes', 'string', 'in:current,today'],
             'occupancy' => ['sometimes', 'string', 'in:all,occupied,vacant'],
         ];
-    }
-
-    public function scope(): string
-    {
-        return $this->string('scope', 'current')->toString();
     }
 
     public function occupancy(): string

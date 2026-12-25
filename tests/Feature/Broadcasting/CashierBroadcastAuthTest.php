@@ -8,6 +8,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Hash;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -26,7 +27,12 @@ class CashierBroadcastAuthTest extends TestCase
         // `routes/channels.php` registered its pattern on the boot-time
         // `null` driver instance, so re-register it on the freshly resolved
         // `reverb` driver too.
-        config(['broadcasting.default' => 'reverb']);
+        config([
+            'broadcasting.default' => 'reverb',
+            'broadcasting.connections.reverb.key' => 'test-key',
+            'broadcasting.connections.reverb.secret' => 'test-secret',
+            'broadcasting.connections.reverb.app_id' => 'test-app',
+        ]);
         Broadcast::channel('restaurant.{restaurantId}', RestaurantChannel::class);
     }
 
@@ -44,7 +50,9 @@ class CashierBroadcastAuthTest extends TestCase
                 'channel_name' => 'private-restaurant.'.$restaurant->id,
                 'socket_id' => '1234.5678',
             ])
-            ->assertOk();
+            ->assertOk()
+            ->assertJsonStructure(['auth'])
+            ->assertJsonPath('auth', fn (string $auth): bool => str_starts_with($auth, 'test-key:'));
     }
 
     #[Test]
@@ -62,7 +70,8 @@ class CashierBroadcastAuthTest extends TestCase
                 'channel_name' => 'private-restaurant.'.$restaurantB->id,
                 'socket_id' => '1234.5678',
             ])
-            ->assertForbidden();
+            ->assertForbidden()
+            ->assertJsonPath('error.code', 'forbidden');
     }
 
     #[Test]
@@ -73,6 +82,39 @@ class CashierBroadcastAuthTest extends TestCase
         $this->postJson('/api/v1/cashier/broadcasting/auth', [
             'channel_name' => 'private-restaurant.'.$restaurant->id,
             'socket_id' => '1234.5678',
-        ])->assertUnauthorized();
+        ])->assertUnauthorized()
+            ->assertJsonPath('error.code', 'unauthorized');
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     * @param  list<string>  $invalidFields
+     */
+    #[Test]
+    #[DataProvider('invalidBodies')]
+    public function invalid_input_is_a_validation_error(array $body, array $invalidFields): void
+    {
+        $owner = User::factory()->owner(Restaurant::factory()->create())->create();
+        $token = $owner->createToken(User::CASHIER_TOKEN_NAME, [User::CASHIER_TOKEN_ABILITY])->plainTextToken;
+
+        $response = $this->withToken($token)
+            ->postJson('/api/v1/cashier/broadcasting/auth', $body)
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'validation_failed');
+
+        $this->assertSame($invalidFields, array_keys($response->json('error.details')));
+    }
+
+    /**
+     * @return array<string, array{0: array<string, mixed>, 1: list<string>}>
+     */
+    public static function invalidBodies(): array
+    {
+        return [
+            'missing fields' => [[], ['socket_id', 'channel_name']],
+            'malformed socket ID' => [['socket_id' => 'abc', 'channel_name' => 'private-restaurant.1'], ['socket_id']],
+            'channel without a restaurant ID' => [['socket_id' => '1.2', 'channel_name' => 'private-restaurant.abc'], ['channel_name']],
+            'public channel' => [['socket_id' => '1.2', 'channel_name' => 'restaurant.1'], ['channel_name']],
+        ];
     }
 }

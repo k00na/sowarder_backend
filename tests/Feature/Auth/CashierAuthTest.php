@@ -113,4 +113,73 @@ class CashierAuthTest extends TestCase
             ->assertForbidden()
             ->assertJsonPath('error.code', 'restaurant_disabled');
     }
+
+    #[Test]
+    public function the_sixth_login_attempt_in_a_minute_is_rejected(): void
+    {
+        $owner = User::factory()->create([
+            'cashier_password' => Hash::make('cashier-password'),
+        ]);
+        $attempt = fn (string $email, string $password = 'wrong') => $this->postJson('/api/v1/cashier/auth/login', [
+            'email' => $email,
+            'cashier_password' => $password,
+        ]);
+
+        foreach (range(1, 5) as $ignored) {
+            $attempt($owner->email)->assertStatus(422);
+        }
+
+        // Changing the case does not reset the limit, and the right password does not pass it.
+        $attempt(' '.strtoupper($owner->email))->assertTooManyRequests();
+        $attempt($owner->email, 'cashier-password')
+            ->assertTooManyRequests()
+            ->assertJsonPath('error.code', 'rate_limited')
+            ->assertHeader('Retry-After');
+
+        $attempt('someone-else@example.com')->assertStatus(422);
+
+        $this->travel(61)->seconds();
+        $attempt($owner->email, 'cashier-password')->assertOk();
+    }
+
+    #[Test]
+    public function one_address_cannot_try_many_emails(): void
+    {
+        foreach (range(1, 20) as $number) {
+            $this->postJson('/api/v1/cashier/auth/login', [
+                'email' => "guess{$number}@example.com",
+                'cashier_password' => 'wrong',
+            ])->assertStatus(422);
+        }
+
+        $this->postJson('/api/v1/cashier/auth/login', [
+            'email' => 'guess21@example.com',
+            'cashier_password' => 'wrong',
+        ])->assertTooManyRequests();
+    }
+
+    #[Test]
+    public function a_malformed_email_is_a_validation_error(): void
+    {
+        $this->postJson('/api/v1/cashier/auth/login', [
+            'email' => ['not', 'a', 'string'],
+            'cashier_password' => 'wrong',
+        ])->assertStatus(422)
+            ->assertJsonPath('error.code', 'validation_failed');
+    }
+
+    #[Test]
+    public function unknown_api_paths_use_the_error_shape(): void
+    {
+        $this->getJson('/api/v1/cashier/nothing-here')
+            ->assertNotFound()
+            ->assertJsonPath('error.code', 'not_found');
+    }
+
+    #[Test]
+    public function the_admin_panel_still_redirects_to_its_login(): void
+    {
+        $this->get(route('filament.app.tenant'))
+            ->assertRedirect(route('filament.app.auth.login'));
+    }
 }

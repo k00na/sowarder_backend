@@ -141,6 +141,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '422':
           $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /cashier/auth/logout:
     post:
@@ -178,24 +180,13 @@ paths:
     get:
       tags: [CashierBoard]
       operationId: cashierGetBoard
-      summary: Table-grid board (current/today, occupancy filters)
+      summary: Table-grid board, one card per table
+      description: |
+        Cards are sorted by table label in natural order, ignoring case (`T2` before `T10`).
+        Sessions that ended today are in `GET /cashier/sessions`.
       security:
         - cashierSanctum: []
       parameters:
-        - name: scope
-          in: query
-          description: |
-            `current`: session fields (`session_id`, `opened_at`, `session_total_minor`,
-            `has_unacknowledged_orders`, `item_preview`) are null on any table without
-            a currently open session.
-            `today`: additionally back-fills those same fields on a vacant table from
-            its most recent session opened today (restaurant timezone), even if that
-            session has since ended — `state` always reflects live occupancy only, so
-            such a table still reports `vacant`.
-          schema:
-            type: string
-            enum: [current, today]
-            default: current
         - name: occupancy
           in: query
           schema:
@@ -209,6 +200,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CashierBoardResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cashier/sessions:
+    get:
+      tags: [CashierBoard]
+      operationId: cashierListTodaySessions
+      summary: Today's sessions, one entry per session
+      description: |
+        Every open session, whenever it was opened, plus every session that ended today
+        in the restaurant's timezone. Open sessions come first, newest opened first.
+        Ended sessions follow, latest ended first. Not paged.
+      security:
+        - cashierSanctum: []
+      responses:
+        '200':
+          description: Open sessions and sessions ended today
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierTodaySessionsResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -300,13 +314,25 @@ paths:
       summary: Authorize cashier onto private restaurant channel
       security:
         - cashierSanctum: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CashierBroadcastAuthRequest'
       responses:
         '200':
           description: Channel authorized
-        '403':
-          $ref: '#/components/responses/Forbidden'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierBroadcastAuthResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
 
 components:
   securitySchemes:
@@ -678,10 +704,12 @@ components:
       properties:
         user:
           type: object
-          required: [id, email]
+          required: [id, name, email]
           properties:
             id:
               type: integer
+            name:
+              type: string
             email:
               type: string
               format: email
@@ -734,21 +762,119 @@ components:
           type: string
         state:
           $ref: '#/components/schemas/BoardCardState'
-        session_id:
-          type: [string, 'null']
-          format: uuid
-        opened_at:
-          type: [string, 'null']
+        session:
+          $ref: '#/components/schemas/CashierSessionSummary'
+          description: The open session; left out when the table is vacant
+
+    CashierTodaySessionsResponse:
+      type: object
+      required: [server_time, sessions]
+      properties:
+        server_time:
+          type: string
           format: date-time
-        session_total_minor:
-          type: [integer, 'null']
-        has_unacknowledged_orders:
-          type: boolean
-        item_preview:
+        sessions:
           type: array
           items:
-            type: string
-          description: Short product-name previews for the card
+            $ref: '#/components/schemas/CashierSessionSummary'
+
+    CashierSessionSummary:
+      type: object
+      description: One session as shown on a board card and in Today's Sessions
+      required:
+        - session_id
+        - table_id
+        - table_label
+        - status
+        - opened_at
+        - ended_at
+        - currency
+        - session_total_minor
+        - order_count
+        - unacknowledged_order_count
+        - item_count
+        - latest_order_id
+        - latest_order_preview
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        table_id:
+          type: string
+          description: Same as `table_id` on a board card. Group by this, because labels can repeat.
+        table_label:
+          type: string
+        status:
+          type: string
+          enum: [open, ended]
+        opened_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: [string, 'null']
+          format: date-time
+        currency:
+          type: string
+          enum: [USD, MVR]
+          description: |
+            Taken from the order lines, because the restaurant's currency can change after
+            a session has ended. The restaurant's currency when the session has no lines.
+        session_total_minor:
+          type: integer
+          minimum: 0
+        order_count:
+          type: integer
+          minimum: 0
+        unacknowledged_order_count:
+          type: integer
+          minimum: 0
+          description: Can be above 0 on an ended session
+        item_count:
+          type: integer
+          minimum: 0
+          description: |
+            Sum of quantities across all orders on the session. Subtract the quantities in
+            `latest_order_preview` to get "+N more items".
+        latest_order_id:
+          type: [string, 'null']
+          description: Newest order by `submitted_at`, then `id`; null when there are no orders
+        latest_order_preview:
+          type: array
+          maxItems: 2
+          description: First 2 lines of the newest order
+          items:
+            $ref: '#/components/schemas/CashierOrderPreviewLine'
+
+    CashierOrderPreviewLine:
+      type: object
+      required: [quantity, product_name]
+      properties:
+        quantity:
+          type: integer
+          minimum: 1
+        product_name:
+          type: string
+
+    CashierBroadcastAuthRequest:
+      type: object
+      required: [socket_id, channel_name]
+      properties:
+        socket_id:
+          type: string
+          description: Socket ID that Reverb assigned to this connection
+          example: '1234.5678'
+        channel_name:
+          type: string
+          description: '`private-restaurant.{restaurant_id}`'
+          example: private-restaurant.1
+
+    CashierBroadcastAuthResponse:
+      type: object
+      required: [auth]
+      properties:
+        auth:
+          type: string
+          description: '`key:signature`, sent to Reverb in the subscribe message'
 
     CashierSessionDetailResponse:
       type: object

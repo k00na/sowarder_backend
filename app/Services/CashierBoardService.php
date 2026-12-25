@@ -2,46 +2,63 @@
 
 namespace App\Services;
 
+use App\Enums\SessionStatus;
 use App\Models\DiningTable;
 use App\Models\Order;
 use App\Models\OrderLine;
 use App\Models\Restaurant;
 use App\Models\TableSession;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 
 class CashierBoardService
 {
-    private const ITEM_PREVIEW_LIMIT = 4;
+    private const PREVIEW_LINE_LIMIT = 2;
 
     /**
-     * Table-grid board: one card per table. `current` only reflects a
-     * currently open session; `today` additionally back-fills a vacant
-     * table's informational fields from its most recent session opened
-     * today (even if already ended) — `state` always reflects live
-     * occupancy only.
+     * Table-grid board: one card per table, with its open session if it has one.
      *
      * @return array<int, array<string, mixed>>
      */
-    public function board(Restaurant $restaurant, string $scope, string $occupancy): array
+    public function board(Restaurant $restaurant, string $occupancy): array
     {
-        $tables = DiningTable::query()
+        $cards = DiningTable::query()
             ->where('restaurant_id', $restaurant->id)
             ->with(['openSession.orders.lines'])
-            ->orderBy('label')
-            ->get();
-
-        $todaySessionsByTable = $scope === 'today'
-            ? $this->todaySessionsByTable($restaurant)
-            : collect();
-
-        $cards = $tables->map(function (DiningTable $table) use ($todaySessionsByTable): array {
-            $liveSession = $table->openSession;
-            $displaySession = $liveSession ?? $todaySessionsByTable->get($table->id)?->first();
-
-            return $this->buildCard($table, $liveSession, $displaySession);
-        });
+            ->orderBy('id')
+            ->get()
+            // PostgreSQL would sort T10 before T2.
+            ->sortBy('label', SORT_NATURAL | SORT_FLAG_CASE)
+            ->map(fn (DiningTable $table): array => $this->buildCard($table, $restaurant));
 
         return $this->filterByOccupancy($cards, $occupancy)->values()->all();
+    }
+
+    /**
+     * Every open session, plus every session that ended today in the
+     * restaurant's timezone. Open sessions first (newest opened first), then
+     * ended ones (latest ended first).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function todaySessions(Restaurant $restaurant): array
+    {
+        $startOfDay = now($restaurant->timezone)->startOfDay()->utc();
+
+        [$open, $ended] = TableSession::query()
+            ->where('restaurant_id', $restaurant->id)
+            ->where(fn (Builder $query): Builder => $query
+                ->where('status', SessionStatus::Open)
+                ->orWhere('ended_at', '>=', $startOfDay))
+            ->with(['diningTable', 'orders.lines'])
+            ->get()
+            ->partition(fn (TableSession $session): bool => $session->isOpen());
+
+        return $open->sortBy([['opened_at', 'desc'], ['id', 'desc']])
+            ->concat($ended->sortBy([['ended_at', 'desc'], ['id', 'desc']]))
+            ->map(fn (TableSession $session): array => $this->sessionSummary($session, $session->diningTable, $restaurant))
+            ->values()
+            ->all();
     }
 
     /**
@@ -49,9 +66,9 @@ class CashierBoardService
      */
     public function sessionDetail(TableSession $session): array
     {
-        $session->loadMissing(['diningTable', 'orders.lines']);
+        $session->loadMissing(['restaurant', 'diningTable', 'orders.lines']);
 
-        $orders = $session->orders->sortBy('submitted_at')->values();
+        $orders = $this->oldestFirst($session->orders);
 
         return [
             'session_id' => $session->id,
@@ -61,7 +78,7 @@ class CashierBoardService
             'ended_at' => $session->ended_at?->toIso8601String(),
             'ended_with_unacknowledged' => $session->ended_with_unacknowledged,
             'unacknowledged_count_at_end' => $session->unacknowledged_count_at_end,
-            'currency' => $this->resolveCurrency($orders),
+            'currency' => $this->resolveCurrency($orders, $session->restaurant),
             'session_total_minor' => $session->totalMinor(),
             'has_unacknowledged_orders' => $this->hasUnacknowledged($orders),
             'orders' => $orders->map(fn (Order $order): array => $this->orderPayload($order))->all(),
@@ -71,19 +88,48 @@ class CashierBoardService
     /**
      * @return array<string, mixed>
      */
-    private function buildCard(DiningTable $table, ?TableSession $liveSession, ?TableSession $displaySession): array
+    private function buildCard(DiningTable $table, Restaurant $restaurant): array
     {
-        $orders = $displaySession?->orders ?? collect();
+        $session = $table->openSession;
 
-        return [
+        $card = [
             'table_id' => (string) $table->id,
             'table_label' => $table->label,
-            'state' => $this->deriveState($liveSession),
-            'session_id' => $displaySession?->id,
-            'opened_at' => $displaySession?->opened_at?->toIso8601String(),
-            'session_total_minor' => $displaySession?->totalMinor(),
-            'has_unacknowledged_orders' => $this->hasUnacknowledged($orders),
-            'item_preview' => $this->itemPreview($orders),
+            'state' => $this->deriveState($session),
+        ];
+
+        if ($session !== null) {
+            $card['session'] = $this->sessionSummary($session, $table, $restaurant);
+        }
+
+        return $card;
+    }
+
+    /**
+     * Shared by the board and Today's Sessions, so clients map it once.
+     * Callers must eager-load `orders.lines`.
+     *
+     * @return array<string, mixed>
+     */
+    private function sessionSummary(TableSession $session, DiningTable $table, Restaurant $restaurant): array
+    {
+        $orders = $this->oldestFirst($session->orders);
+        $latestOrder = $orders->last();
+
+        return [
+            'session_id' => $session->id,
+            'table_id' => (string) $table->id,
+            'table_label' => $table->label,
+            'status' => $session->status->value,
+            'opened_at' => $session->opened_at->toIso8601String(),
+            'ended_at' => $session->ended_at?->toIso8601String(),
+            'currency' => $this->resolveCurrency($orders, $restaurant),
+            'session_total_minor' => $session->totalMinor(),
+            'order_count' => $orders->count(),
+            'unacknowledged_order_count' => $orders->reject(fn (Order $order): bool => $order->isAcknowledged())->count(),
+            'item_count' => $session->itemCount(),
+            'latest_order_id' => $latestOrder?->id,
+            'latest_order_preview' => $latestOrder === null ? [] : $this->linePreview($latestOrder),
         ];
     }
 
@@ -107,16 +153,29 @@ class CashierBoardService
     }
 
     /**
+     * `submitted_at` stores whole seconds, so `id` (a time-ordered UUID)
+     * breaks ties.
+     *
      * @param  Collection<int, Order>  $orders
-     * @return array<int, string>
+     * @return Collection<int, Order>
      */
-    private function itemPreview(Collection $orders): array
+    private function oldestFirst(Collection $orders): Collection
     {
-        return $orders->sortByDesc('submitted_at')
-            ->flatMap(fn (Order $order): Collection => $order->lines)
-            ->pluck('name')
-            ->unique()
-            ->take(self::ITEM_PREVIEW_LIMIT)
+        return $orders->sortBy([['submitted_at', 'asc'], ['id', 'asc']])->values();
+    }
+
+    /**
+     * @return array<int, array{quantity: int, product_name: string}>
+     */
+    private function linePreview(Order $order): array
+    {
+        return $order->lines
+            ->sortBy('id')
+            ->take(self::PREVIEW_LINE_LIMIT)
+            ->map(fn (OrderLine $line): array => [
+                'quantity' => $line->quantity,
+                'product_name' => $line->name,
+            ])
             ->values()
             ->all();
     }
@@ -133,7 +192,7 @@ class CashierBoardService
             'acknowledged_at' => $order->acknowledged_at?->toIso8601String(),
             'special_instructions' => $order->instructions,
             'total_minor' => $order->lines->sum(fn (OrderLine $line): int => $line->lineTotalMinor()),
-            'lines' => $order->lines->map(fn (OrderLine $line): array => [
+            'lines' => $order->lines->sortBy('id')->values()->map(fn (OrderLine $line): array => [
                 'quantity' => $line->quantity,
                 'product_name' => $line->name,
                 'unit_price_minor' => $line->unit_price_minor,
@@ -141,23 +200,6 @@ class CashierBoardService
                 'line_total_minor' => $line->lineTotalMinor(),
             ])->all(),
         ];
-    }
-
-    /**
-     * @return Collection<int, Collection<int, TableSession>>
-     */
-    private function todaySessionsByTable(Restaurant $restaurant): Collection
-    {
-        return TableSession::query()
-            ->where('restaurant_id', $restaurant->id)
-            ->whereBetween('opened_at', [
-                now($restaurant->timezone)->startOfDay()->utc(),
-                now($restaurant->timezone)->endOfDay()->utc(),
-            ])
-            ->with('orders.lines')
-            ->orderByDesc('opened_at')
-            ->get()
-            ->groupBy('dining_table_id');
     }
 
     /**
@@ -176,8 +218,10 @@ class CashierBoardService
     /**
      * @param  Collection<int, Order>  $orders
      */
-    private function resolveCurrency(Collection $orders): ?string
+    private function resolveCurrency(Collection $orders, Restaurant $restaurant): string
     {
-        return $orders->flatMap(fn (Order $order): Collection => $order->lines)->first()?->currency->value;
+        $line = $orders->flatMap(fn (Order $order): Collection => $order->lines)->first();
+
+        return ($line?->currency ?? $restaurant->currency)->value;
     }
 }

@@ -24,13 +24,15 @@ Route::prefix('v1')->group(function (): void {
     });
 
     Route::prefix('cashier')->group(function (): void {
-        Route::post('auth/login', [AuthController::class, 'login']);
+        Route::post('auth/login', [AuthController::class, 'login'])
+            ->middleware('throttle:cashier-login');
 
         Route::middleware(['auth:sanctum', EnsureCashierRestaurantEnabled::class])->group(function (): void {
             Route::post('auth/logout', [AuthController::class, 'logout']);
             Route::get('auth/me', [AuthController::class, 'me']);
 
             Route::get('board', [BoardController::class, 'index']);
+            Route::get('sessions', [SessionController::class, 'index']);
             Route::get('sessions/{tableSession}', [SessionController::class, 'show']);
             Route::post('sessions/{tableSession}/accept', [SessionController::class, 'accept']);
             Route::post('sessions/{tableSession}/end', [SessionController::class, 'end']);

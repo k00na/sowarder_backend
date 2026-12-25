@@ -54,9 +54,13 @@ class TableSession extends Model
         return $this->status === SessionStatus::Open;
     }
 
+    /**
+     * Includes deleted tables: a table can be deleted once its session has
+     * ended, and the session's history still needs its label.
+     */
     public function diningTable(): BelongsTo
     {
-        return $this->belongsTo(DiningTable::class);
+        return $this->belongsTo(DiningTable::class)->withTrashed();
     }
 
     public function orders(): HasMany

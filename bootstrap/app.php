@@ -1,12 +1,14 @@
 <?php
 
 use App\Exceptions\DomainException;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\TooManyRequestsHttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
@@ -22,6 +24,12 @@ return Application::configure(basePath: dirname(__DIR__))
         // Without this, Filament login cookies/CSRF treat the request as http
         // and bounce the user back to the login form.
         $middleware->trustProxies(at: '*');
+
+        // The API has no login page to redirect to. Without this, a request
+        // without `Accept: application/json` fails with a 500 instead of a 401.
+        $middleware->redirectGuestsTo(
+            fn (Request $request): ?string => $request->is('api/*') ? null : route('login'),
+        );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(
@@ -54,6 +62,33 @@ return Application::configure(basePath: dirname(__DIR__))
                         'message' => $exception->getMessage() ?: 'Too many requests.',
                     ],
                 ], Response::HTTP_TOO_MANY_REQUESTS, $exception->getHeaders());
+            }
+        });
+
+        $exceptions->render(function (AuthenticationException $exception, Request $request) {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'error' => [
+                        'code' => 'unauthorized',
+                        'message' => $exception->getMessage(),
+                    ],
+                ], Response::HTTP_UNAUTHORIZED);
+            }
+        });
+
+        // Laravel turns authorization and missing-model errors into these.
+        $exceptions->render(function (HttpExceptionInterface $exception, Request $request) {
+            [$code, $message] = match ($exception->getStatusCode()) {
+                Response::HTTP_UNAUTHORIZED => ['unauthorized', 'Unauthenticated.'],
+                Response::HTTP_FORBIDDEN => ['forbidden', 'This action is not allowed.'],
+                Response::HTTP_NOT_FOUND => ['not_found', 'Resource not found.'],
+                default => [null, null],
+            };
+
+            if ($code !== null && $request->is('api/*')) {
+                return response()->json([
+                    'error' => ['code' => $code, 'message' => $message],
+                ], $exception->getStatusCode(), $exception->getHeaders());
             }
         });
     })->create();

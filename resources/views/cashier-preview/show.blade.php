@@ -402,12 +402,20 @@
                     <div class="board-card board-card--{{ $card['state'] }}">
                         <span class="board-card__label">{{ $card['table_label'] }}</span>
                         <span class="board-card__state">{{ str_replace('_', ' ', $card['state']) }}</span>
-                        @if (! empty($card['item_preview']))
-                            <span class="board-card__preview">{{ implode(', ', $card['item_preview']) }}</span>
-                        @endif
-                        @if ($card['session_total_minor'] !== null)
-                            <span class="board-card__total">{{ $restaurant->currency->value }} {{ number_format($card['session_total_minor'] / 100, 2) }}</span>
-                        @endif
+                        @isset($card['session'])
+                            @php
+                                $session = $card['session'];
+                                $moreItems = $session['item_count'] - array_sum(array_column($session['latest_order_preview'], 'quantity'));
+                            @endphp
+                            <span class="board-card__preview">{{ $session['order_count'] }} order(s), {{ $session['unacknowledged_order_count'] }} new</span>
+                            @foreach ($session['latest_order_preview'] as $line)
+                                <span class="board-card__preview">{{ $line['quantity'] }} × {{ $line['product_name'] }}</span>
+                            @endforeach
+                            @if ($moreItems > 0)
+                                <span class="board-card__preview">+{{ $moreItems }} more item(s)</span>
+                            @endif
+                            <span class="board-card__total">{{ $session['currency'] }} {{ number_format($session['session_total_minor'] / 100, 2) }}</span>
+                        @endisset
                     </div>
                 @endforeach
             </div>
@@ -464,9 +472,9 @@
                 <div class="api-test-panel__actions">
                     <button type="button" data-action="login">1. Login</button>
                     <button type="button" data-action="me">2. Me</button>
-                    <button type="button" data-action="board-current-all">3. Board (current, all)</button>
-                    <button type="button" data-action="board-current-occupied">4. Board (current, occupied)</button>
-                    <button type="button" data-action="board-today-all">5. Board (today, all)</button>
+                    <button type="button" data-action="board-all">3. Board (all)</button>
+                    <button type="button" data-action="board-occupied">4. Board (occupied)</button>
+                    <button type="button" data-action="today-sessions">5. Today's sessions</button>
                     <button type="button" data-action="session-detail">6. Session detail</button>
                     <button type="button" data-action="accept-order">7. Accept order</button>
                     <button type="button" data-action="end-without-confirm">8. End session (no confirm)</button>
@@ -489,6 +497,7 @@
                 var AUTH_LOGOUT_URL = BASE_PATH + '/auth/logout';
                 var AUTH_ME_URL = BASE_PATH + '/auth/me';
                 var BOARD_URL = BASE_PATH + '/board';
+                var SESSIONS_URL = BASE_PATH + '/sessions';
                 var BROADCASTING_AUTH_URL = BASE_PATH + '/broadcasting/auth';
 
                 var state = {
@@ -591,8 +600,8 @@
 
                     if (state.lastBoard && Array.isArray(state.lastBoard.cards)) {
                         for (var i = 0; i < state.lastBoard.cards.length; i++) {
-                            if (state.lastBoard.cards[i].session_id) {
-                                return state.lastBoard.cards[i].session_id;
+                            if (state.lastBoard.cards[i].session) {
+                                return state.lastBoard.cards[i].session.session_id;
                             }
                         }
                     }
@@ -631,8 +640,8 @@
                     logResult('2. Me', 'GET', AUTH_ME_URL, result.status, result.retryAfter, result.json);
                 }
 
-                async function fetchBoard(label, scope, occupancy) {
-                    var url = BOARD_URL + '?scope=' + scope + '&occupancy=' + occupancy;
+                async function fetchBoard(label, occupancy) {
+                    var url = BOARD_URL + '?occupancy=' + occupancy;
 
                     if (!requireToken(label, url)) {
                         return;
@@ -645,6 +654,17 @@
                     }
 
                     logResult(label, 'GET', url, result.status, result.retryAfter, result.json);
+                }
+
+                async function todaySessions() {
+                    var label = "5. Today's sessions";
+
+                    if (!requireToken(label, SESSIONS_URL)) {
+                        return;
+                    }
+
+                    var result = await apiFetch('GET', SESSIONS_URL, undefined, true);
+                    logResult(label, 'GET', SESSIONS_URL, result.status, result.retryAfter, result.json);
                 }
 
                 async function sessionDetail() {
@@ -740,9 +760,9 @@
                 var actions = {
                     login: login,
                     me: me,
-                    'board-current-all': function () { return fetchBoard('3. Board (current, all)', 'current', 'all'); },
-                    'board-current-occupied': function () { return fetchBoard('4. Board (current, occupied)', 'current', 'occupied'); },
-                    'board-today-all': function () { return fetchBoard('5. Board (today, all)', 'today', 'all'); },
+                    'board-all': function () { return fetchBoard('3. Board (all)', 'all'); },
+                    'board-occupied': function () { return fetchBoard('4. Board (occupied)', 'occupied'); },
+                    'today-sessions': todaySessions,
                     'session-detail': sessionDetail,
                     'accept-order': acceptOrder,
                     'end-without-confirm': function () { return endSession('8. End session (no confirm)', false); },

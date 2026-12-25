@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Support\Str;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -53,6 +54,7 @@ class AppServiceProvider extends ServiceProvider
         });
 
         $this->configureGuestRateLimiters();
+        $this->configureCashierRateLimiters();
     }
 
     /**
@@ -71,6 +73,24 @@ class AppServiceProvider extends ServiceProvider
 
         RateLimiter::for('guest-menu', function (Request $request): Limit {
             return Limit::perMinute(60)->by('guest-menu-ip:'.$request->ip());
+        });
+    }
+
+    /**
+     * Slows password guessing from one address. There is no limit by email
+     * alone, because that would let anyone lock a restaurant out.
+     */
+    private function configureCashierRateLimiters(): void
+    {
+        RateLimiter::for('cashier-login', function (Request $request): array {
+            // Runs before validation, so the email can be missing or not a string.
+            $email = $request->input('email');
+            $email = is_string($email) ? Str::lower(trim($email)) : '';
+
+            return [
+                Limit::perMinute(5)->by('cashier-login-email-ip:'.$email.'|'.$request->ip()),
+                Limit::perMinute(20)->by('cashier-login-ip:'.$request->ip()),
+            ];
         });
     }
 }

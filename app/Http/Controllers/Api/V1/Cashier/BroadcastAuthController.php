@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\Api\V1\Cashier;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
+use App\Http\Requests\Api\V1\Cashier\BroadcastAuthRequest;
 use Illuminate\Support\Facades\Broadcast;
 
 /**
@@ -23,7 +23,7 @@ class BroadcastAuthController extends Controller
      *               `BroadcastController::authenticate()` returns the same
      *               untyped `Broadcast::auth()` result)
      */
-    public function authenticate(Request $request): mixed
+    public function authenticate(BroadcastAuthRequest $request): mixed
     {
         return Broadcast::auth($request);
     }
