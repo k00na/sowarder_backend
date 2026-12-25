@@ -22,13 +22,13 @@ class SessionLifecycleService
      */
     public function acceptOrders(TableSession $session): TableSession
     {
-        if ($session->status !== SessionStatus::Open) {
-            throw new SessionAlreadyEndedException;
-        }
-
         $acknowledgedAt = Date::now();
 
         $acknowledgedOrderIds = DB::transaction(function () use ($session, $acknowledgedAt): array {
+            if (! $this->lock($session)->isOpen()) {
+                throw new SessionAlreadyEndedException;
+            }
+
             $unacknowledged = Order::query()
                 ->where('table_session_id', $session->id)
                 ->whereNull('acknowledged_at')
@@ -62,11 +62,13 @@ class SessionLifecycleService
      */
     public function endSession(TableSession $session, bool $confirmUnacknowledged): TableSession
     {
-        if ($session->status !== SessionStatus::Open) {
-            return $session->fresh(['diningTable', 'orders.lines']);
-        }
+        $endedSession = DB::transaction(function () use ($session, $confirmUnacknowledged): ?TableSession {
+            $lockedSession = $this->lock($session);
 
-        $endedSession = DB::transaction(function () use ($session, $confirmUnacknowledged): TableSession {
+            if (! $lockedSession->isOpen()) {
+                return null;
+            }
+
             $unacknowledgedCount = Order::query()
                 ->where('table_session_id', $session->id)
                 ->whereNull('acknowledged_at')
@@ -76,18 +78,29 @@ class SessionLifecycleService
                 throw new UnacknowledgedOrdersRemainException;
             }
 
-            $session->forceFill([
+            $lockedSession->forceFill([
                 'status' => SessionStatus::Ended,
                 'ended_at' => Date::now(),
                 'ended_with_unacknowledged' => $unacknowledgedCount > 0,
                 'unacknowledged_count_at_end' => $unacknowledgedCount,
             ])->save();
 
-            return $session;
+            return $lockedSession;
         });
 
-        SessionEnded::dispatch($endedSession);
+        if ($endedSession !== null) {
+            SessionEnded::dispatch($endedSession);
+        }
 
-        return $endedSession->fresh(['diningTable', 'orders.lines']);
+        return $session->fresh(['diningTable', 'orders.lines']);
+    }
+
+    /**
+     * Submitting an order holds this lock until the order is saved. Waiting
+     * for it first means the checks that follow see that order.
+     */
+    private function lock(TableSession $session): TableSession
+    {
+        return TableSession::query()->whereKey($session->id)->lockForUpdate()->firstOrFail();
     }
 }

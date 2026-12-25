@@ -6,12 +6,14 @@ use App\Enums\Currency;
 use App\Enums\SessionStatus;
 use App\Events\OrderAcknowledged;
 use App\Events\SessionEnded;
+use App\Exceptions\SessionAlreadyEndedException;
 use App\Models\DiningTable;
 use App\Models\Order;
 use App\Models\OrderLine;
 use App\Models\Restaurant;
 use App\Models\TableSession;
 use App\Models\User;
+use App\Services\SessionLifecycleService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -491,6 +493,58 @@ class CashierBoardAndSessionTest extends TestCase
             ->assertJsonPath('status', 'ended');
 
         $this->assertEquals($endedAt, $session->refresh()->ended_at);
+    }
+
+    #[Test]
+    public function accept_and_end_lock_the_session_before_reading_its_orders(): void
+    {
+        $lifecycle = app(SessionLifecycleService::class);
+        $table = DiningTable::factory()->create();
+
+        foreach ([
+            fn (TableSession $session): TableSession => $lifecycle->acceptOrders($session),
+            fn (TableSession $session): TableSession => $lifecycle->endSession($session, false),
+        ] as $action) {
+            $session = TableSession::factory()->forTable($table)->create();
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $action($session);
+            DB::disableQueryLog();
+
+            $firstQuery = DB::getQueryLog()[0]['query'];
+            $this->assertStringContainsString('from "table_sessions"', $firstQuery);
+            $this->assertStringEndsWith('for update', $firstQuery);
+            $session->delete();
+        }
+    }
+
+    #[Test]
+    public function accept_and_end_notice_a_session_that_ended_after_it_was_loaded(): void
+    {
+        Event::fake([OrderAcknowledged::class, SessionEnded::class]);
+
+        $lifecycle = app(SessionLifecycleService::class);
+        $session = TableSession::factory()->forTable(DiningTable::factory()->create())->create();
+        $order = $this->createOrderWithLine($session, 'Soup', 800, 1);
+        TableSession::query()->whereKey($session->id)->update([
+            'status' => SessionStatus::Ended,
+            'ended_at' => '2026-12-25 10:00:00',
+        ]);
+        $this->assertTrue($session->isOpen());
+
+        $ended = $lifecycle->endSession($session, true);
+
+        $this->assertSame('2026-12-25 10:00:00', $ended->ended_at->toDateTimeString());
+        $this->assertFalse($ended->ended_with_unacknowledged);
+        Event::assertNotDispatched(SessionEnded::class);
+
+        try {
+            $lifecycle->acceptOrders($session);
+            $this->fail('Accepted orders on an ended session.');
+        } catch (SessionAlreadyEndedException) {
+            $this->assertNull($order->refresh()->acknowledged_at);
+            Event::assertNotDispatched(OrderAcknowledged::class);
+        }
     }
 
     #[Test]
