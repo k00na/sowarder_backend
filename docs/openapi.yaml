@@ -1,0 +1,852 @@
+openapi: 3.1.0
+info:
+  title: Sowarder MVP API
+  version: 1.0.0
+  description: |
+    Contract-first OpenAPI for guest + cashier HTTP APIs (`/api/v1`).
+    Filament panels are out of scope. Reverb/WebSocket payloads live in `docs/realtime-events.md`.
+
+    Status: Guest paths (Stage 3) and Cashier board/session/realtime-auth paths
+    (Stage 4) are implemented and truthful to this document — see
+    `App\Http\Controllers\Api\V1\Guest\*` and `App\Http\Controllers\Api\V1\Cashier\*`.
+servers:
+  - url: /api/v1
+    description: Versioned application API
+tags:
+  - name: Guest
+    description: Anonymous table-token scoped endpoints
+  - name: CashierAuth
+    description: Sanctum token auth via cashier password
+  - name: CashierBoard
+    description: Table-grid board and session lifecycle
+  - name: Realtime
+    description: Private channel authorization for cashier devices
+
+paths:
+  /guest/tables/{table_token}/menu:
+    get:
+      tags: [Guest]
+      operationId: guestGetMenu
+      summary: Menu and branding for a table token
+      parameters:
+        - $ref: '#/components/parameters/TableToken'
+      responses:
+        '200':
+          description: Branding, currency, current_session_id, current_session_total_minor, current_session_item_count, available menu
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuestMenuResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /guest/tables/{table_token}/session:
+    get:
+      tags: [Guest]
+      operationId: guestGetSession
+      summary: Read-only current open table bill (submitted orders and running total)
+      parameters:
+        - $ref: '#/components/parameters/TableToken'
+      responses:
+        '200':
+          description: Current open session bill (zeroed when table has no open session)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuestSessionResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /guest/tables/{table_token}/demo-reset:
+    post:
+      tags: [Guest]
+      operationId: guestDemoReset
+      summary: Demo-only reset of the current open table session (disabled in production)
+      parameters:
+        - $ref: '#/components/parameters/TableToken'
+      responses:
+        '204':
+          description: Demo session ended (or already vacant)
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /guest/tables/{table_token}/orders:
+    post:
+      tags: [Guest]
+      operationId: guestSubmitOrder
+      summary: Submit an order for a table token
+      parameters:
+        - $ref: '#/components/parameters/TableToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuestOrderRequest'
+      responses:
+        '201':
+          description: Order accepted (or idempotent replay of original)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuestOrderAcceptedResponse'
+        '409':
+          description: session_changed or idempotency key/body mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /cashier/auth/login:
+    post:
+      tags: [CashierAuth]
+      operationId: cashierLogin
+      summary: Login with email + cashier password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CashierLoginRequest'
+      responses:
+        '200':
+          description: Sanctum token issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierLoginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /cashier/auth/logout:
+    post:
+      tags: [CashierAuth]
+      operationId: cashierLogout
+      summary: Revoke current device token
+      security:
+        - cashierSanctum: []
+      responses:
+        '204':
+          description: Token revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /cashier/auth/me:
+    get:
+      tags: [CashierAuth]
+      operationId: cashierMe
+      summary: Current cashier identity and restaurant context
+      security:
+        - cashierSanctum: []
+      responses:
+        '200':
+          description: Authenticated cashier context
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierMeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cashier/board:
+    get:
+      tags: [CashierBoard]
+      operationId: cashierGetBoard
+      summary: Table-grid board (current/today, occupancy filters)
+      security:
+        - cashierSanctum: []
+      parameters:
+        - name: scope
+          in: query
+          description: |
+            `current`: session fields (`session_id`, `opened_at`, `session_total_minor`,
+            `has_unacknowledged_orders`, `item_preview`) are null on any table without
+            a currently open session.
+            `today`: additionally back-fills those same fields on a vacant table from
+            its most recent session opened today (restaurant timezone), even if that
+            session has since ended — `state` always reflects live occupancy only, so
+            such a table still reports `vacant`.
+          schema:
+            type: string
+            enum: [current, today]
+            default: current
+        - name: occupancy
+          in: query
+          schema:
+            type: string
+            enum: [all, occupied, vacant]
+            default: all
+      responses:
+        '200':
+          description: Board cards with derived states
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierBoardResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /cashier/sessions/{session_id}:
+    get:
+      tags: [CashierBoard]
+      operationId: cashierGetSession
+      summary: Session detail with orders and line snapshots
+      security:
+        - cashierSanctum: []
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Session detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierSessionDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /cashier/sessions/{session_id}/accept:
+    post:
+      tags: [CashierBoard]
+      operationId: cashierAcceptOrders
+      summary: Acknowledge all currently unacknowledged orders on the session
+      security:
+        - cashierSanctum: []
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Orders acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierSessionDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cashier/sessions/{session_id}/end:
+    post:
+      tags: [CashierBoard]
+      operationId: cashierEndSession
+      summary: End open session (client confirms if unacked remain)
+      security:
+        - cashierSanctum: []
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CashierEndSessionRequest'
+      responses:
+        '200':
+          description: Session ended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierSessionDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /cashier/broadcasting/auth:
+    post:
+      tags: [Realtime]
+      operationId: cashierBroadcastAuth
+      summary: Authorize cashier onto private restaurant channel
+      security:
+        - cashierSanctum: []
+      responses:
+        '200':
+          description: Channel authorized
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    cashierSanctum:
+      type: http
+      scheme: bearer
+      bearerFormat: Sanctum
+      description: Personal access token from cashier login (cashier password path)
+
+  parameters:
+    TableToken:
+      name: table_token
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 4
+      description: Opaque unguessable public table token (production tokens are 48 chars; local Harbor Grill A1 may be `test`)
+    SessionId:
+      name: session_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Table session identifier (`TableSession.id`, a UUID)
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Authenticated but not allowed (e.g. restaurant disabled, cross-tenant)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: State conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Rate limited
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Seconds until retry is allowed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    MoneyMinor:
+      type: object
+      required: [currency, amount_minor]
+      description: Integer minor units only; never floats
+      properties:
+        currency:
+          type: string
+          enum: [USD, MVR]
+          description: ISO 4217; EUR reserved for later enum addition
+        amount_minor:
+          type: integer
+          minimum: 0
+          example: 15000
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Machine-readable code
+              enum:
+                - unauthorized
+                - forbidden
+                - not_found
+                - validation_failed
+                - session_changed
+                - idempotency_conflict
+                - rate_limited
+                - conflict
+                - restaurant_disabled
+              example: session_changed
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+              description: Optional structured context
+
+    GuestMenuResponse:
+      type: object
+      required:
+        - restaurant
+        - table
+        - current_session_id
+        - current_session_total_minor
+        - current_session_item_count
+        - categories
+      properties:
+        restaurant:
+          type: object
+          required: [name, currency, logo_url]
+          properties:
+            name:
+              type: string
+            currency:
+              type: string
+              enum: [USD, MVR]
+            logo_url:
+              type: [string, 'null']
+              format: uri
+            primary_color:
+              type: [string, 'null']
+            secondary_color:
+              type: [string, 'null']
+        table:
+          type: object
+          required: [label]
+          properties:
+            label:
+              type: string
+        current_session_id:
+          type: [string, 'null']
+          format: uuid
+        current_session_total_minor:
+          type: [integer, 'null']
+          minimum: 0
+          description: Sum of all order line totals on the current open session; null when there is no open session
+        current_session_item_count:
+          type: integer
+          minimum: 0
+          description: Sum of item quantities across all submitted orders on the current open session; 0 when vacant
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuestMenuCategory'
+
+    GuestSessionResponse:
+      type: object
+      required:
+        - session_id
+        - currency
+        - total_minor
+        - item_count
+        - orders
+      properties:
+        session_id:
+          type: [string, 'null']
+          format: uuid
+        currency:
+          type: string
+          enum: [USD, MVR]
+        total_minor:
+          type: integer
+          minimum: 0
+          description: Running total for the current open session; 0 when vacant
+        item_count:
+          type: integer
+          minimum: 0
+          description: Sum of quantities across submitted orders in the current open session
+        orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuestSessionOrder'
+
+    GuestSessionOrder:
+      type: object
+      required:
+        - order_reference
+        - created_at
+        - total_minor
+        - special_instructions
+        - lines
+      properties:
+        order_reference:
+          type: string
+        created_at:
+          type: [string, 'null']
+          format: date-time
+        total_minor:
+          type: integer
+          minimum: 0
+        special_instructions:
+          type: [string, 'null']
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuestSessionOrderLine'
+
+    GuestSessionOrderLine:
+      type: object
+      required:
+        - product_name
+        - quantity
+        - unit_price_minor
+        - line_total_minor
+      properties:
+        product_name:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        unit_price_minor:
+          type: integer
+          minimum: 0
+        line_total_minor:
+          type: integer
+          minimum: 0
+
+    GuestMenuCategory:
+      type: object
+      required: [id, name, sort_order, products]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        sort_order:
+          type: integer
+        products:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuestMenuProduct'
+
+    GuestMenuProduct:
+      type: object
+      required: [id, name, unit_price_minor, currency, available]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: [string, 'null']
+        unit_price_minor:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          enum: [USD, MVR]
+        image_url:
+          type: [string, 'null']
+          format: uri
+        available:
+          type: boolean
+
+    GuestOrderRequest:
+      type: object
+      required: [idempotency_key, expected_session_id, lines]
+      properties:
+        idempotency_key:
+          type: string
+          format: uuid
+          description: Client-generated; ~24h server retention
+        expected_session_id:
+          type: [string, 'null']
+          format: uuid
+          description: |
+            null may create or join open session; non-null that is not current open → 409 session_changed
+        special_instructions:
+          type: [string, 'null']
+          maxLength: 1000
+        lines:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [product_id, quantity]
+            properties:
+              product_id:
+                type: string
+              quantity:
+                type: integer
+                minimum: 1
+
+    GuestOrderAcceptedResponse:
+      type: object
+      required:
+        - order_reference
+        - session_id
+        - currency
+        - total_minor
+        - session_total_minor
+        - acknowledgement
+      properties:
+        order_reference:
+          type: string
+          description: Safe public order identifier
+        session_id:
+          type: string
+          format: uuid
+        currency:
+          type: string
+          enum: [USD, MVR]
+        total_minor:
+          type: integer
+          minimum: 0
+        session_total_minor:
+          type: integer
+          minimum: 0
+          description: Sum of all order line totals on the session, including this order
+        acknowledgement:
+          type: string
+          example: Order received. Please pay at the counter.
+
+    CashierLoginRequest:
+      type: object
+      required: [email, cashier_password]
+      properties:
+        email:
+          type: string
+          format: email
+        cashier_password:
+          type: string
+          format: password
+
+    CashierLoginResponse:
+      type: object
+      required: [token, token_type, restaurant]
+      properties:
+        token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        restaurant:
+          type: object
+          required: [id, name, currency, timezone]
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+            currency:
+              type: string
+              enum: [USD, MVR]
+            timezone:
+              type: string
+              example: Indian/Maldives
+
+    CashierMeResponse:
+      type: object
+      required: [user, restaurant]
+      properties:
+        user:
+          type: object
+          required: [id, email]
+          properties:
+            id:
+              type: integer
+            email:
+              type: string
+              format: email
+        restaurant:
+          type: object
+          required: [id, name, currency, timezone, enabled]
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+            currency:
+              type: string
+              enum: [USD, MVR]
+            timezone:
+              type: string
+            enabled:
+              type: boolean
+
+    BoardCardState:
+      type: string
+      enum:
+        - vacant
+        - occupied_unacknowledged
+        - occupied_acknowledged
+      description: Derived by backend; Flutter must not re-invent business rules
+
+    CashierBoardResponse:
+      type: object
+      required: [currency, server_time, cards]
+      properties:
+        currency:
+          type: string
+          enum: [USD, MVR]
+        server_time:
+          type: string
+          format: date-time
+        cards:
+          type: array
+          items:
+            $ref: '#/components/schemas/CashierBoardCard'
+
+    CashierBoardCard:
+      type: object
+      required: [table_id, table_label, state]
+      properties:
+        table_id:
+          type: string
+        table_label:
+          type: string
+        state:
+          $ref: '#/components/schemas/BoardCardState'
+        session_id:
+          type: [string, 'null']
+          format: uuid
+        opened_at:
+          type: [string, 'null']
+          format: date-time
+        session_total_minor:
+          type: [integer, 'null']
+        has_unacknowledged_orders:
+          type: boolean
+        item_preview:
+          type: array
+          items:
+            type: string
+          description: Short product-name previews for the card
+
+    CashierSessionDetailResponse:
+      type: object
+      required:
+        - session_id
+        - table_label
+        - status
+        - currency
+        - session_total_minor
+        - orders
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        table_label:
+          type: string
+        status:
+          type: string
+          enum: [open, ended]
+        opened_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: [string, 'null']
+          format: date-time
+        ended_with_unacknowledged:
+          type: [boolean, 'null']
+        unacknowledged_count_at_end:
+          type: [integer, 'null']
+        currency:
+          type: string
+          enum: [USD, MVR]
+        session_total_minor:
+          type: integer
+        has_unacknowledged_orders:
+          type: boolean
+        orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/CashierOrder'
+
+    CashierOrder:
+      type: object
+      required:
+        - id
+        - order_reference
+        - submitted_at
+        - acknowledged_at
+        - lines
+        - total_minor
+      properties:
+        id:
+          type: string
+        order_reference:
+          type: string
+        submitted_at:
+          type: string
+          format: date-time
+        acknowledged_at:
+          type: [string, 'null']
+          format: date-time
+        special_instructions:
+          type: [string, 'null']
+        total_minor:
+          type: integer
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/CashierOrderLine'
+
+    CashierOrderLine:
+      type: object
+      required:
+        - quantity
+        - product_name
+        - unit_price_minor
+        - currency
+        - line_total_minor
+      properties:
+        quantity:
+          type: integer
+        product_name:
+          type: string
+        unit_price_minor:
+          type: integer
+        currency:
+          type: string
+          enum: [USD, MVR]
+        line_total_minor:
+          type: integer
+
+    CashierEndSessionRequest:
+      type: object
+      properties:
+        confirm_unacknowledged:
+          type: boolean
+          description: |
+            Must be true when unacknowledged orders remain on the session; otherwise
+            the backend rejects the request with 409 conflict and never fakes
+            acknowledgement. Ending an already-ended session is always idempotent
+            and never requires this flag.

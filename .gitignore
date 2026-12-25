@@ -21,7 +21,9 @@
 /storage/*.key
 /storage/pail
 /vendor
-/docs
+/docs/*
+!/docs/openapi.yaml
+!/docs/realtime-events.md
 _ide_helper.php
 Homestead.json
 Homestead.yaml
