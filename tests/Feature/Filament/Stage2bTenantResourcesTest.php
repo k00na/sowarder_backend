@@ -71,6 +71,52 @@ class Stage2bTenantResourcesTest extends TestCase
     }
 
     #[Test]
+    public function changing_the_cashier_password_signs_out_only_that_restaurants_cashier_devices(): void
+    {
+        $owner = User::factory()->create(['cashier_password' => 'old-cashier']);
+        $otherOwner = User::factory()->create(['cashier_password' => 'old-cashier']);
+        $token = $owner->createToken(User::CASHIER_TOKEN_NAME, [User::CASHIER_TOKEN_ABILITY])->plainTextToken;
+        $owner->createToken(User::CASHIER_TOKEN_NAME, [User::CASHIER_TOKEN_ABILITY]);
+        $otherOwner->createToken(User::CASHIER_TOKEN_NAME, [User::CASHIER_TOKEN_ABILITY]);
+
+        $this->actingAsPanelUser($owner);
+        $this->bootAppPanel($owner->restaurant);
+
+        Livewire::test(ManageRestaurantSettings::class)
+            ->fillForm([
+                'cashier_password' => 'new-cashier-pass',
+                'cashier_password_confirmation' => 'new-cashier-pass',
+            ])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $this->assertSame(0, $owner->tokens()->count());
+        $this->assertSame(1, $otherOwner->tokens()->count());
+
+        auth()->forgetGuards();
+        $this->withToken($token)
+            ->getJson('/api/v1/cashier/board')
+            ->assertUnauthorized();
+    }
+
+    #[Test]
+    public function saving_settings_without_a_new_cashier_password_keeps_devices_signed_in(): void
+    {
+        $owner = User::factory()->create(['cashier_password' => 'old-cashier']);
+        $owner->createToken(User::CASHIER_TOKEN_NAME, [User::CASHIER_TOKEN_ABILITY]);
+
+        $this->actingAsPanelUser($owner);
+        $this->bootAppPanel($owner->restaurant);
+
+        Livewire::test(ManageRestaurantSettings::class)
+            ->fillForm(['name' => 'Updated Cafe'])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $this->assertSame(1, $owner->tokens()->count());
+    }
+
+    #[Test]
     public function currency_change_is_blocked_while_an_open_session_exists(): void
     {
         $owner = User::factory()->create();

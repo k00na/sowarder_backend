@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\User;
 use Database\Seeders\DemoRestaurantSeeder;
 use Illuminate\Console\Command;
 use Illuminate\Foundation\Inspiring;
@@ -24,3 +25,33 @@ Artisan::command('sowarder:demo-harbor-a1-token', function () {
 
     return Command::SUCCESS;
 })->purpose('Set Harbor Grill A1 QR token to test for local guest-PWA demo');
+
+// The panels have no page for this, and the demo sends no email.
+Artisan::command('sowarder:set-panel-password {email}', function (string $email) {
+    $user = User::query()->where('email', $email)->first();
+
+    if ($user === null) {
+        $this->error("No user with the email {$email}.");
+
+        return Command::FAILURE;
+    }
+
+    $password = (string) $this->secret('New panel password, at least 12 characters');
+
+    if (mb_strlen($password) < 12) {
+        $this->error('The password is too short. Nothing was changed.');
+
+        return Command::FAILURE;
+    }
+
+    if ($password !== $this->secret('Repeat the new password')) {
+        $this->error('The passwords differ. Nothing was changed.');
+
+        return Command::FAILURE;
+    }
+
+    $user->update(['password' => $password]);
+    $this->info("The panel password of {$email} was changed.");
+
+    return Command::SUCCESS;
+})->purpose('Change the /admin or /app password of a user. Does not touch the cashier password');

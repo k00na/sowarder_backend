@@ -5,6 +5,7 @@ namespace App\Filament\App\Pages;
 use App\Enums\Currency;
 use App\Models\Restaurant;
 use App\Models\User;
+use App\Services\RestaurantAccessService;
 use DateTimeZone;
 use Filament\Forms\Components\ColorPicker;
 use Filament\Forms\Components\FileUpload;
@@ -14,6 +15,7 @@ use Filament\Notifications\Notification;
 use Filament\Pages\Tenancy\EditTenantProfile;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
@@ -84,7 +86,7 @@ class ManageRestaurantSettings extends EditTenantProfile
                     ])
                     ->columns(2),
                 Section::make('Cashier password')
-                    ->description('Used by the cashier Flutter app only. Does not change your admin panel password.')
+                    ->description('Used by the cashier app only. Changing it signs out every cashier device. Does not change your admin panel password.')
                     ->schema([
                         TextInput::make('cashier_password')
                             ->label('New cashier password')
@@ -162,9 +164,14 @@ class ManageRestaurantSettings extends EditTenantProfile
         if (filled($this->cashierPasswordToSet)) {
             /** @var User $owner */
             $owner = auth()->user();
-            $owner->update([
-                'cashier_password' => $this->cashierPasswordToSet,
-            ]);
+
+            // A device that signed in with the old password must not stay in.
+            DB::transaction(function () use ($owner, $restaurant): void {
+                $owner->update([
+                    'cashier_password' => $this->cashierPasswordToSet,
+                ]);
+                app(RestaurantAccessService::class)->revokeCashierTokens($restaurant);
+            });
         }
 
         $this->cashierPasswordToSet = null;

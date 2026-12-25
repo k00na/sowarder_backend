@@ -35,6 +35,12 @@ if [ "${RUN_DEMO_SEED:-false}" = "true" ]; then
     run_artisan_direct db:seed --force
 fi
 
+# --- Seeded product photos ---
+# Render wipes the disk on every restart. Put the photos back without running
+# the seeder, which would reset the passwords. Existing files are kept.
+install -d -o www-data -g www-data storage/app/public/products storage/app/public/products/images
+cp -n database/seeders/seed_images/*.jpg storage/app/public/products/images/ || true
+
 php artisan storage:link || true
 php artisan config:cache
 
