@@ -36,6 +36,9 @@ Artisan::command('sowarder:set-panel-password {email}', function (string $email)
         return Command::FAILURE;
     }
 
+    // Shows whether this is the local database or the demo.
+    $this->line('Database host: '.$user->getConnection()->getConfig('host'));
+
     $password = (string) $this->secret('New panel password, at least 12 characters');
 
     if (mb_strlen($password) < 12) {
