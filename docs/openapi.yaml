@@ -144,6 +144,25 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
+  /cashier/auth/demo-login:
+    post:
+      tags: [CashierAuth]
+      operationId: cashierDemoLogin
+      summary: Demo-only cashier login without a password (disabled outside the demo)
+      responses:
+        '200':
+          description: Sanctum token issued for the demo restaurant owner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashierLoginResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /cashier/auth/logout:
     post:
       tags: [CashierAuth]

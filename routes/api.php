@@ -26,6 +26,8 @@ Route::prefix('v1')->group(function (): void {
     Route::prefix('cashier')->group(function (): void {
         Route::post('auth/login', [AuthController::class, 'login'])
             ->middleware('throttle:cashier-login');
+        Route::post('auth/demo-login', [AuthController::class, 'demoLogin'])
+            ->middleware('throttle:cashier-login');
 
         Route::middleware(['auth:sanctum', EnsureCashierRestaurantEnabled::class])->group(function (): void {
             Route::post('auth/logout', [AuthController::class, 'logout']);

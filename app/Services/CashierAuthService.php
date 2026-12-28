@@ -50,6 +50,46 @@ class CashierAuthService
             throw new RestaurantDisabledException;
         }
 
+        return $this->issueToken($user);
+    }
+
+    /**
+     * Issue a cashier token for a known owner, without checking the password.
+     *
+     * Used only by the demo five-click login.
+     *
+     * @return array{user: User, token: NewAccessToken}
+     *
+     * @throws RestaurantDisabledException
+     * @throws DomainException
+     */
+    public function loginDemoOwner(string $email): array
+    {
+        $user = User::query()
+            ->with('restaurant')
+            ->where('email', $email)
+            ->first();
+
+        if ($user === null || ! $user->canAccessCashierApi()) {
+            if ($user !== null && $user->isRestaurantOwner() && $user->restaurant?->status === RestaurantStatus::Disabled) {
+                throw new RestaurantDisabledException;
+            }
+
+            throw new DomainException(
+                'not_found',
+                'Resource not found.',
+                Response::HTTP_NOT_FOUND,
+            );
+        }
+
+        return $this->issueToken($user);
+    }
+
+    /**
+     * @return array{user: User, token: NewAccessToken}
+     */
+    private function issueToken(User $user): array
+    {
         $token = $user->createToken(
             User::CASHIER_TOKEN_NAME,
             [User::CASHIER_TOKEN_ABILITY],

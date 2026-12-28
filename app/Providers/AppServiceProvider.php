@@ -2,9 +2,12 @@
 
 namespace App\Providers;
 
+use App\Filament\Auth\Login;
 use App\Models\DiningTable;
 use App\Models\TableSession;
 use App\Models\User;
+use Filament\Support\Facades\FilamentView;
+use Filament\View\PanelsRenderHook;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -55,6 +58,12 @@ class AppServiceProvider extends ServiceProvider
 
         $this->configureGuestRateLimiters();
         $this->configureCashierRateLimiters();
+
+        FilamentView::registerRenderHook(
+            PanelsRenderHook::SIMPLE_PAGE_END,
+            fn (): string => view('filament.demo-quick-login')->render(),
+            scopes: Login::class,
+        );
     }
 
     /**

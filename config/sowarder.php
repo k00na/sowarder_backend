@@ -68,4 +68,19 @@ return [
 
     'demo_reset_token' => (string) env('SOWARDER_DEMO_RESET_TOKEN', 'test'),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Demo-only five-click login
+    |--------------------------------------------------------------------------
+    |
+    | Lets early testers sign in by clicking the login logo or title five times.
+    | Must remain false outside local work and the public demo.
+    |
+    */
+    'demo_quick_login_enabled' => (bool) env('SOWARDER_DEMO_QUICK_LOGIN_ENABLED', false),
+
+    'demo_quick_login_admin_email' => (string) env('SOWARDER_DEMO_QUICK_LOGIN_ADMIN_EMAIL', 'superadmin@sowarder.test'),
+
+    'demo_quick_login_owner_email' => (string) env('SOWARDER_DEMO_QUICK_LOGIN_OWNER_EMAIL', 'owner@harbor-grill.test'),
+
 ];
