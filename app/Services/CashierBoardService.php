@@ -10,6 +10,7 @@ use App\Models\Restaurant;
 use App\Models\TableSession;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 
 class CashierBoardService
 {
@@ -127,6 +128,7 @@ class CashierBoardService
             'session_total_minor' => $session->totalMinor(),
             'order_count' => $orders->count(),
             'unacknowledged_order_count' => $orders->reject(fn (Order $order): bool => $order->isAcknowledged())->count(),
+            'has_unacknowledged_instructions' => $this->hasUnacknowledgedInstructions($orders),
             'item_count' => $session->itemCount(),
             'latest_order_id' => $latestOrder?->id,
             'latest_order_preview' => $latestOrder === null ? [] : $this->linePreview($latestOrder),
@@ -150,6 +152,17 @@ class CashierBoardService
     private function hasUnacknowledged(Collection $orders): bool
     {
         return $orders->contains(fn (Order $order): bool => ! $order->isAcknowledged());
+    }
+
+    /**
+     * Whitespace-only instructions do not count.
+     *
+     * @param  Collection<int, Order>  $orders
+     */
+    private function hasUnacknowledgedInstructions(Collection $orders): bool
+    {
+        return $orders->contains(fn (Order $order): bool => ! $order->isAcknowledged()
+            && Str::trim((string) $order->instructions) !== '');
     }
 
     /**

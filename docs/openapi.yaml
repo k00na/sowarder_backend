@@ -811,6 +811,7 @@ components:
         - session_total_minor
         - order_count
         - unacknowledged_order_count
+        - has_unacknowledged_instructions
         - item_count
         - latest_order_id
         - latest_order_preview
@@ -848,6 +849,11 @@ components:
           type: integer
           minimum: 0
           description: Can be above 0 on an ended session
+        has_unacknowledged_instructions:
+          type: boolean
+          description: |
+            True when any unacknowledged order on the session has special instructions that
+            are not blank. The text itself is only in the session detail.
         item_count:
           type: integer
           minimum: 0

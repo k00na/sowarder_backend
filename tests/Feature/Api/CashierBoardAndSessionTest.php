@@ -18,6 +18,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -61,6 +62,7 @@ class CashierBoardAndSessionTest extends TestCase
             'session_total_minor' => 1000,
             'order_count' => 1,
             'unacknowledged_order_count' => 1,
+            'has_unacknowledged_instructions' => false,
             'item_count' => 2,
             'latest_order_id' => $unackedOrder->id,
             'latest_order_preview' => [['quantity' => 2, 'product_name' => 'Latte']],
@@ -78,6 +80,7 @@ class CashierBoardAndSessionTest extends TestCase
             'session_total_minor' => 300,
             'order_count' => 1,
             'unacknowledged_order_count' => 0,
+            'has_unacknowledged_instructions' => false,
             'item_count' => 1,
             'latest_order_id' => $ackedOrder->id,
             'latest_order_preview' => [['quantity' => 1, 'product_name' => 'Croissant']],
@@ -121,6 +124,60 @@ class CashierBoardAndSessionTest extends TestCase
                 ['quantity' => 3, 'product_name' => 'Burger'],
                 ['quantity' => 2, 'product_name' => 'Fries'],
             ]);
+    }
+
+    /**
+     * @param  array<int, array{0: string|null, 1: bool}>  $orders  Instructions and whether the order is accepted, oldest first
+     */
+    #[Test]
+    #[DataProvider('instructionCases')]
+    public function board_and_today_flag_instructions_of_unaccepted_orders(array $orders, bool $expected): void
+    {
+        $restaurant = Restaurant::factory()->create();
+        [, $token] = $this->cashierTokenFor($restaurant);
+        $session = TableSession::factory()->forTable($this->tableFor($restaurant, 'T1'))->create();
+
+        foreach ($orders as $index => [$instructions, $isAccepted]) {
+            $this->createOrderWithLine($session, 'Tea', 200, 1)->update([
+                'instructions' => $instructions,
+                'submitted_at' => now()->subMinutes(10 - $index),
+                'acknowledged_at' => $isAccepted ? now() : null,
+            ]);
+        }
+
+        $this->assertInstructionsFlag($token, $expected);
+    }
+
+    /**
+     * @return array<string, array{0: array<int, array{0: string|null, 1: bool}>, 1: bool}>
+     */
+    public static function instructionCases(): array
+    {
+        return [
+            'unaccepted with a note' => [[['No nuts', false]], true],
+            'unaccepted without a note' => [[[null, false]], false],
+            'unaccepted with an empty note' => [[['', false]], false],
+            'unaccepted with only whitespace' => [[[" \n\t ", false]], false],
+            'note only on an accepted order' => [[['No nuts', true], [null, false]], false],
+            'note only on the older unaccepted order' => [[['No nuts', false], [null, false]], true],
+        ];
+    }
+
+    #[Test]
+    public function accepting_clears_the_instructions_flag_but_keeps_the_note(): void
+    {
+        $restaurant = Restaurant::factory()->create();
+        [, $token] = $this->cashierTokenFor($restaurant);
+        $session = TableSession::factory()->forTable($this->tableFor($restaurant, 'T1'))->create();
+        $this->createOrderWithLine($session, 'Tea', 200, 1)->update(['instructions' => 'No nuts']);
+        $this->assertInstructionsFlag($token, true);
+
+        $this->withToken($token)
+            ->postJson('/api/v1/cashier/sessions/'.$session->id.'/accept')
+            ->assertOk()
+            ->assertJsonPath('orders.0.special_instructions', 'No nuts');
+
+        $this->assertInstructionsFlag($token, false);
     }
 
     #[Test]
@@ -590,6 +647,18 @@ class CashierBoardAndSessionTest extends TestCase
         $token = $owner->createToken(User::CASHIER_TOKEN_NAME, [User::CASHIER_TOKEN_ABILITY])->plainTextToken;
 
         return [$owner, $token];
+    }
+
+    private function assertInstructionsFlag(string $token, bool $expected): void
+    {
+        $this->withToken($token)
+            ->getJson('/api/v1/cashier/board')
+            ->assertOk()
+            ->assertJsonPath('cards.0.session.has_unacknowledged_instructions', $expected);
+        $this->withToken($token)
+            ->getJson('/api/v1/cashier/sessions')
+            ->assertOk()
+            ->assertJsonPath('sessions.0.has_unacknowledged_instructions', $expected);
     }
 
     private function createOrderWithLine(TableSession $session, string $name, int $unitPriceMinor, int $quantity): Order
